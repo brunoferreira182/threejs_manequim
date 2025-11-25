@@ -168,6 +168,49 @@
         return { created, faceIndex, prevColors: prev };
       }
 
+      function removeFace(mesh, cacheKey) {
+        if (!mesh || !mesh.userData || !mesh.userData.patches) return;
+        const layer = mesh.userData.patchLayer;
+        const data = mesh.userData.patchData;
+        const entry = mesh.userData.patches[cacheKey];
+        if (!layer || !data || !entry) return;
+        const targetIndex = entry.start;
+        const lastIndex = data.count - 1;
+        const geo = layer.geometry;
+        const posAttr = geo.getAttribute('position');
+        const colAttr = geo.getAttribute('color');
+        const norAttr = geo.getAttribute('normal');
+
+        // se não é o último, move o último para o lugar do removido
+        if (targetIndex !== lastIndex) {
+          const lastOffset = lastIndex * 9;
+          const tgtOffset = targetIndex * 9;
+          posAttr.array.copyWithin(tgtOffset, lastOffset, lastOffset + 9);
+          colAttr.array.copyWithin(tgtOffset, lastOffset, lastOffset + 9);
+          norAttr.array.copyWithin(tgtOffset, lastOffset, lastOffset + 9);
+          // atualiza cacheKey do face movido
+          const patches = mesh.userData.patches;
+          for (const key in patches) {
+            if (patches[key] && patches[key].start === lastIndex) {
+              patches[key].start = targetIndex;
+              break;
+            }
+          }
+        }
+        // limpa última posição
+        const clearOffset = lastIndex * 9;
+        posAttr.array.fill(0, clearOffset, clearOffset + 9);
+        colAttr.array.fill(0, clearOffset, clearOffset + 9);
+        norAttr.array.fill(0, clearOffset, clearOffset + 9);
+        posAttr.needsUpdate = true;
+        colAttr.needsUpdate = true;
+        norAttr.needsUpdate = true;
+
+        delete mesh.userData.patches[cacheKey];
+        data.count = Math.max(0, data.count - 1);
+        geo.setDrawRange(0, data.count * 3);
+      }
+
       function handleColorChange(event) {
         if (!selectedPatch || !selectedPatch.mesh || !selectedPatch.cacheKey) return;
         const base = colorInput ? colorInput.value : '#ff0000';
@@ -590,16 +633,16 @@
             const data = action.mesh.userData.patchData;
             if (!layer || !data) continue;
             const faceData = action.mesh.userData.patches[action.cacheKey];
-            if (!faceData) continue;
-            const colAttr = layer.geometry.getAttribute('color');
-            const offset = faceData.start * 9;
             if (action.created) {
-              // apaga cor pintada (deixa transparente)
-              colAttr.array.set([0,0,0, 0,0,0, 0,0,0], offset);
-            } else if (action.prevColors) {
-              colAttr.array.set(action.prevColors, offset);
+              removeFace(action.mesh, action.cacheKey);
+            } else if (faceData) {
+              const colAttr = layer.geometry.getAttribute('color');
+              const offset = faceData.start * 9;
+              if (action.prevColors) {
+                colAttr.array.set(action.prevColors, offset);
+              }
+              colAttr.needsUpdate = true;
             }
-            colAttr.needsUpdate = true;
           }
         }
         selectedPatch = null;
