@@ -41,21 +41,123 @@
       var historyStack = [];
       var paintGroupOpen = false;
       var defaultUp = new THREE.Vector3(0, 1, 0);
+      var reusableColor = new THREE.Color();
 
       function clamp01(v) {
         return Math.max(0, Math.min(1, v));
       }
 
-      function handleColorChange(event) {
-        if (!selectedPatch || !selectedPatch.material || !selectedPatch.material.color) return;
-        const base = colorInput ? colorInput.value : '#ff0000';
-        const intensity = clamp01(intensityInput ? parseFloat(intensityInput.value) : 1);
-        selectedPatch.material.color.set(base);
-        selectedPatch.material.opacity = intensity;
-        selectedPatch.material.needsUpdate = true;
+      function ensurePatchLayer(mesh) {
+        if (!mesh) return null;
+        if (!mesh.userData.patchLayer) {
+          const geo = new THREE.BufferGeometry();
+          geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(0), 3));
+          geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(0), 3));
+          geo.setDrawRange(0, 0);
+          const mat = new THREE.MeshStandardMaterial({
+            vertexColors: true,
+            side: THREE.DoubleSide,
+            transparent: true,
+            opacity: 1,
+            metalness: 0.1,
+            roughness: 0.45,
+            depthTest: true,
+            polygonOffset: true,
+            polygonOffsetFactor: -1,
+            polygonOffsetUnits: -1
+          });
+          const patchMesh = new THREE.Mesh(geo, mat);
+          patchMesh.raycast = () => {}; // não interfere no clique original
+          mesh.add(patchMesh);
+          mesh.userData.patchLayer = patchMesh;
+          mesh.userData.patchData = {
+            positions: new Float32Array(0),
+            colors: new Float32Array(0),
+            count: 0,
+            capacity: 0
+          };
+          mesh.userData.patches = mesh.userData.patches || {};
+        }
+        return mesh.userData.patchLayer;
       }
 
-      function paintFace(hit, color = '#ff0000', intensity = 1) {
+      function ensurePatchCapacity(mesh, extraFaces = 1) {
+        const layer = ensurePatchLayer(mesh);
+        if (!layer) return null;
+        const data = mesh.userData.patchData;
+        const need = (data.count + extraFaces) * 9; // 3 verts * 3 components
+        if (need <= data.capacity) return layer;
+        let newCap = data.capacity || 256;
+        while (newCap < need) newCap *= 2;
+        const newPos = new Float32Array(newCap);
+        const newCol = new Float32Array(newCap);
+        newPos.set(data.positions);
+        newCol.set(data.colors);
+        data.positions = newPos;
+        data.colors = newCol;
+        data.capacity = newCap;
+        const geo = layer.geometry;
+        geo.setAttribute('position', new THREE.BufferAttribute(data.positions, 3));
+        geo.setAttribute('color', new THREE.BufferAttribute(data.colors, 3));
+        return layer;
+      }
+
+      function writeFace(mesh, cacheKey, vA, vB, vC, color, intensity) {
+        const layer = ensurePatchCapacity(mesh, mesh.userData.patches[cacheKey] ? 0 : 1);
+        if (!layer) return null;
+        const data = mesh.userData.patchData;
+        const geo = layer.geometry;
+        const posAttr = geo.getAttribute('position');
+        const colAttr = geo.getAttribute('color');
+        let faceIndex = data.count;
+        let created = false;
+        let entry = mesh.userData.patches[cacheKey];
+        if (entry) {
+          faceIndex = entry.start;
+        } else {
+          entry = { start: faceIndex, vertices: [vA.clone(), vB.clone(), vC.clone()] };
+          mesh.userData.patches[cacheKey] = entry;
+          data.count += 1;
+          geo.setDrawRange(0, data.count * 3);
+          created = true;
+        }
+        if (entry.vertices) {
+          entry.vertices[0].copy(vA);
+          entry.vertices[1].copy(vB);
+          entry.vertices[2].copy(vC);
+        }
+        const offset = faceIndex * 9;
+        // positions
+        posAttr.array.set([vA.x, vA.y, vA.z, vB.x, vB.y, vB.z, vC.x, vC.y, vC.z], offset);
+        posAttr.needsUpdate = created;
+        // colors
+        const factor = clamp01(intensity);
+        reusableColor.set(color);
+        const r = reusableColor.r * factor;
+        const g = reusableColor.g * factor;
+        const b = reusableColor.b * factor;
+        const prev = [
+          colAttr.array[offset], colAttr.array[offset + 1], colAttr.array[offset + 2],
+          colAttr.array[offset + 3], colAttr.array[offset + 4], colAttr.array[offset + 5],
+          colAttr.array[offset + 6], colAttr.array[offset + 7], colAttr.array[offset + 8],
+        ];
+        colAttr.array.set([r, g, b, r, g, b, r, g, b], offset);
+        colAttr.needsUpdate = true;
+        return { created, faceIndex, prevColors: prev };
+      }
+
+      function handleColorChange(event) {
+        if (!selectedPatch || !selectedPatch.mesh || !selectedPatch.cacheKey) return;
+        const base = colorInput ? colorInput.value : '#ff0000';
+        const intensity = clamp01(intensityInput ? parseFloat(intensityInput.value) : 1);
+        const mesh = selectedPatch.mesh;
+        const cacheKey = selectedPatch.cacheKey;
+        const faceData = mesh.userData.patches && mesh.userData.patches[cacheKey];
+        if (!faceData || !faceData.vertices) return;
+        writeFace(mesh, cacheKey, faceData.vertices[0], faceData.vertices[1], faceData.vertices[2], base, intensity);
+      }
+
+      function paintFace(hit, color = '#ff0000', intensity = 1, skipHistory = false) {
         if (!hit || !hit.face || !hit.object || !hit.object.geometry) return null;
         const mesh = hit.object;
         const geometry = mesh.geometry;
@@ -69,56 +171,20 @@
         const faceIndex = hit.faceIndex != null ? hit.faceIndex : null;
         const cacheKey = faceIndex != null ? `face_${faceIndex}` : `tri_${hit.face.a}_${hit.face.b}_${hit.face.c}`;
         mesh.userData.patches = mesh.userData.patches || {};
-        if (mesh.userData.patches[cacheKey]) {
-          const mat = mesh.userData.patches[cacheKey].material;
+
+        const res = writeFace(mesh, cacheKey, vA, vB, vC, color, intensity);
+        if (res && !skipHistory) {
           historyStack.push({
-            type: 'patch',
+            type: 'patchColor',
             mesh,
             cacheKey,
-            created: false,
-            prevColor: mat.color.clone(),
-            prevOpacity: mat.opacity
+            created: res.created,
+            prevColors: res.prevColors
           });
-          mat.color.set(color);
-          mat.opacity = clamp01(intensity);
-          mat.needsUpdate = true;
-          selectedPatch = mesh.userData.patches[cacheKey];
-          return selectedPatch;
         }
-
-        const faceGeo = new THREE.BufferGeometry();
-        faceGeo.setAttribute('position', new THREE.Float32BufferAttribute([
-          vA.x, vA.y, vA.z,
-          vB.x, vB.y, vB.z,
-          vC.x, vC.y, vC.z
-        ], 3));
-        faceGeo.computeVertexNormals();
-
-        const faceMat = new THREE.MeshStandardMaterial({
-          color,
-          side: THREE.DoubleSide,
-          transparent: true,
-          opacity: clamp01(intensity),
-          metalness: 0.1,
-          roughness: 0.45,
-          depthTest: true,
-          polygonOffset: true,
-          polygonOffsetFactor: -1,
-          polygonOffsetUnits: -1
-        });
-
-        const patch = new THREE.Mesh(faceGeo, faceMat);
-        patch.raycast = () => {}; // evita capturar clique no patch
-        mesh.add(patch);
-        mesh.userData.patches[cacheKey] = patch;
+        selectedPatch = { mesh, cacheKey };
         paintedFaces.add(mesh.uuid + ':' + cacheKey);
-        historyStack.push({
-          type: 'patch',
-          mesh,
-          cacheKey,
-          created: true
-        });
-        return patch;
+        return selectedPatch;
       }
 
       function paintArea(hit, color = '#ff0000', intensity = 1) {
@@ -497,19 +563,21 @@
           if (action.type === 'groupStart') {
             break;
           }
-          if (!action.mesh || !action.mesh.userData || !action.mesh.userData.patches) continue;
-          const patch = action.mesh.userData.patches[action.cacheKey];
-          if (!patch) continue;
-          if (action.created) {
-            action.mesh.remove(patch);
-            delete action.mesh.userData.patches[action.cacheKey];
-          } else {
-            const mat = patch.material;
-            if (mat && action.prevColor) {
-              mat.color.copy(action.prevColor);
+          if (action.type === 'patchColor' && action.mesh && action.mesh.userData && action.mesh.userData.patches) {
+            const layer = action.mesh.userData.patchLayer;
+            const data = action.mesh.userData.patchData;
+            if (!layer || !data) continue;
+            const faceData = action.mesh.userData.patches[action.cacheKey];
+            if (!faceData) continue;
+            const colAttr = layer.geometry.getAttribute('color');
+            const offset = faceData.start * 9;
+            if (action.created) {
+              // apaga cor pintada (deixa transparente)
+              colAttr.array.set([0,0,0, 0,0,0, 0,0,0], offset);
+            } else if (action.prevColors) {
+              colAttr.array.set(action.prevColors, offset);
             }
-            if (mat) mat.opacity = action.prevOpacity;
-            if (mat) mat.needsUpdate = true;
+            colAttr.needsUpdate = true;
           }
         }
         selectedPatch = null;
