@@ -41,6 +41,12 @@
       var historyStack = [];
       var paintGroupOpen = false;
       var defaultUp = new THREE.Vector3(0, 1, 0);
+      var tmpA = new THREE.Vector3();
+      var tmpB = new THREE.Vector3();
+      var tmpC = new THREE.Vector3();
+      var tmpAB = new THREE.Vector3();
+      var tmpCB = new THREE.Vector3();
+      var tmpNormal = new THREE.Vector3();
       var reusableColor = new THREE.Color();
 
       function clamp01(v) {
@@ -53,6 +59,7 @@
           const geo = new THREE.BufferGeometry();
           geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(0), 3));
           geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(0), 3));
+          geo.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(0), 3));
           geo.setDrawRange(0, 0);
           const mat = new THREE.MeshStandardMaterial({
             vertexColors: true,
@@ -73,6 +80,7 @@
           mesh.userData.patchData = {
             positions: new Float32Array(0),
             colors: new Float32Array(0),
+            normals: new Float32Array(0),
             count: 0,
             capacity: 0
           };
@@ -91,14 +99,18 @@
         while (newCap < need) newCap *= 2;
         const newPos = new Float32Array(newCap);
         const newCol = new Float32Array(newCap);
+        const newNor = new Float32Array(newCap);
         newPos.set(data.positions);
         newCol.set(data.colors);
+        newNor.set(data.normals);
         data.positions = newPos;
         data.colors = newCol;
+        data.normals = newNor;
         data.capacity = newCap;
         const geo = layer.geometry;
         geo.setAttribute('position', new THREE.BufferAttribute(data.positions, 3));
         geo.setAttribute('color', new THREE.BufferAttribute(data.colors, 3));
+        geo.setAttribute('normal', new THREE.BufferAttribute(data.normals, 3));
         return layer;
       }
 
@@ -109,6 +121,7 @@
         const geo = layer.geometry;
         const posAttr = geo.getAttribute('position');
         const colAttr = geo.getAttribute('color');
+        const norAttr = geo.getAttribute('normal');
         let faceIndex = data.count;
         let created = false;
         let entry = mesh.userData.patches[cacheKey];
@@ -130,6 +143,15 @@
         // positions
         posAttr.array.set([vA.x, vA.y, vA.z, vB.x, vB.y, vB.z, vC.x, vC.y, vC.z], offset);
         posAttr.needsUpdate = created;
+        // normals (flat)
+        tmpAB.copy(vA).sub(vB);
+        tmpCB.copy(vC).sub(vB);
+        tmpNormal.copy(tmpCB).cross(tmpAB).normalize();
+        const nr = tmpNormal.x;
+        const ng = tmpNormal.y;
+        const nb = tmpNormal.z;
+        norAttr.array.set([nr, ng, nb, nr, ng, nb, nr, ng, nb], offset);
+        norAttr.needsUpdate = true;
         // colors
         const factor = clamp01(intensity);
         reusableColor.set(color);
