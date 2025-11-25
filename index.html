@@ -34,8 +34,13 @@
       var desiredCamPos = new THREE.Vector3();
       var desiredTarget = new THREE.Vector3();
       var animatingView = false;
+      var viewStartPos = new THREE.Vector3();
+      var viewStartTarget = new THREE.Vector3();
+      var viewAnimStart = 0;
+      var viewAnimDuration = 350; // ms
       var historyStack = [];
       var paintGroupOpen = false;
+      var defaultUp = new THREE.Vector3(0, 1, 0);
 
       function clamp01(v) {
         return Math.max(0, Math.min(1, v));
@@ -179,6 +184,14 @@
             }
           });
         }
+        document.querySelectorAll('.cam-btn').forEach((btn) => {
+          btn.addEventListener('click', (ev) => {
+            ev.preventDefault();
+            ev.stopPropagation();
+            const view = btn.dataset.view;
+            if (view) setView(view);
+          });
+        });
         window.addEventListener('keydown', (e) => {
           if (e.ctrlKey && e.key === 'z') {
             e.preventDefault();
@@ -193,6 +206,7 @@
         //configura camera
         camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 1000)
         camera.position.z = 400
+        defaultUp.copy(camera.up);
 
         //inicia cena
         scene = new THREE.Scene()
@@ -243,11 +257,10 @@
 
           var box = new THREE.Box3().setFromObject(model);
           var obj_size = box.getSize(new THREE.Vector3(0,0,0));
-          console.log(obj_size);
           viewDistance = obj_size.length() * 1.5;
           camera.position.z = viewDistance;
 
-          box.getCenter(controls.target)
+          box.getCenter(controls.target);
           modelCenter.copy(controls.target);
           desiredCamPos.copy(camera.position);
           desiredTarget.copy(controls.target);
@@ -461,21 +474,18 @@
         // }
         //LOOP
         requestAnimationFrame(render)
-        //ATUALIZA CONTROLE PARA EFEITO DE DAMPING
-        if(controls){
-          controls.update();
-        }
         // anima transição de câmera suave
         if (animatingView) {
-          camera.position.lerp(desiredCamPos, 0.12);
-          controls.target.lerp(desiredTarget, 0.12);
-          if (camera.position.distanceTo(desiredCamPos) < 0.01 && controls.target.distanceTo(desiredTarget) < 0.01) {
-            camera.position.copy(desiredCamPos);
-            controls.target.copy(desiredTarget);
+          const t = Math.min(1, (performance.now() - viewAnimStart) / viewAnimDuration);
+          camera.position.lerpVectors(viewStartPos, desiredCamPos, t);
+          controls.target.lerpVectors(viewStartTarget, desiredTarget, t);
+          if (t >= 1) {
             animatingView = false;
           }
         }
-        controls.update();
+        if(controls){
+          controls.update();
+        }
         //RENDERIZA A CENA
         renderer.render(scene, camera)
       }
@@ -508,24 +518,35 @@
       // Controles de câmera para visões rápidas
       function setView(type){
         if (!camera || !controls) return;
-        const d = viewDistance || 5;
-        const center = (modelCenter && modelCenter.isVector3) ? modelCenter.clone() : new THREE.Vector3();
-        const views = {
-          front: new THREE.Vector3(0, 0, d),
-          back: new THREE.Vector3(0, 0, -d),
-          left: new THREE.Vector3(-d, 0, 0),
-          right: new THREE.Vector3(d, 0, 0),
-          top: new THREE.Vector3(0, d, d * 0.01), // leve offset para evitar singularidade
-          iso: new THREE.Vector3(d, d * 0.7, d)
+        // recalcula sempre centro/distância do modelo quando existir
+        let center = controls.target.clone();
+        let dist = camera.position.distanceTo(controls.target);
+        if (model) {
+          const box = new THREE.Box3().setFromObject(model);
+          center = box.getCenter(new THREE.Vector3());
+          const sphere = box.getBoundingSphere(new THREE.Sphere());
+          dist = Math.max(sphere.radius * 2.2, 2);
+        }
+        viewDistance = dist;
+        const dirMap = {
+          front: new THREE.Vector3(0, 0, 1),
+          back: new THREE.Vector3(0, 0, -1),
+          left: new THREE.Vector3(-1, 0, 0),
+          right: new THREE.Vector3(1, 0, 0),
+          top: new THREE.Vector3(0, 1, 0.01), // leve offset para evitar singularidade
+          iso: new THREE.Vector3(1, 0.7, 1).normalize()
         };
-        const pos = views[type] || views.front;
+        const dir = (dirMap[type] || dirMap.front).clone().normalize();
         if (type === 'top') {
-          camera.up.set(0, 0, 1); // evita flip ao olhar de cima
+          camera.up.set(0, 0, 1);
         } else {
           camera.up.copy(defaultUp);
         }
-        desiredCamPos.copy(pos.add(center));
         desiredTarget.copy(center);
+        desiredCamPos.copy(center).add(dir.multiplyScalar(viewDistance));
+        viewStartPos.copy(camera.position);
+        viewStartTarget.copy(controls.target);
+        viewAnimStart = performance.now();
         animatingView = true;
       }
       // expõe para os botões no HTML
@@ -575,12 +596,12 @@
       <button id="expand" onclick="expand(this)">></button>
     </div>
     <div id="cam-controls">
-      <button class="cam-btn cam-front" onclick="setView('front')">F</button>
-      <button class="cam-btn cam-back" onclick="setView('back')">B</button>
-      <button class="cam-btn cam-left" onclick="setView('left')">L</button>
-      <button class="cam-btn cam-right" onclick="setView('right')">R</button>
-      <button class="cam-btn cam-top" onclick="setView('top')">T</button>
-      <button class="cam-btn cam-iso" onclick="setView('iso')">I</button>
+      <button class="cam-btn cam-front" data-view="front" onclick="setView('front')">F</button>
+      <button class="cam-btn cam-back" data-view="back" onclick="setView('back')">B</button>
+      <button class="cam-btn cam-left" data-view="left" onclick="setView('left')">L</button>
+      <button class="cam-btn cam-right" data-view="right" onclick="setView('right')">R</button>
+      <button class="cam-btn cam-top" data-view="top" onclick="setView('top')">T</button>
+      <button class="cam-btn cam-iso" data-view="iso" onclick="setView('iso')">I</button>
     </div>
     <script>
       var opened = true
