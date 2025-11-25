@@ -22,12 +22,176 @@
       import {RGBELoader} from './jsm/RGBELoader.js';
       var camera, scene, renderer, mesh, controls, model;
       var subindo = true;
+      var selectedPatch = null;
+      var colorInput = null;
+      var intensityInput = null;
+      var painting = false;
+      var paintedFaces = new Set();
+      var paintRadius = 0.2; // aumente/diminua para colorir mais/menos faces ao usar Shift+clique
+      var radiusInput = null;
+      var modelCenter = new THREE.Vector3();
+      var viewDistance = 5;
+      var desiredCamPos = new THREE.Vector3();
+      var desiredTarget = new THREE.Vector3();
+      var animatingView = false;
+      var historyStack = [];
+      var paintGroupOpen = false;
+
+      function clamp01(v) {
+        return Math.max(0, Math.min(1, v));
+      }
+
+      function handleColorChange(event) {
+        if (!selectedPatch || !selectedPatch.material || !selectedPatch.material.color) return;
+        const base = colorInput ? colorInput.value : '#ff0000';
+        const intensity = clamp01(intensityInput ? parseFloat(intensityInput.value) : 1);
+        selectedPatch.material.color.set(base);
+        selectedPatch.material.opacity = intensity;
+        selectedPatch.material.needsUpdate = true;
+      }
+
+      function paintFace(hit, color = '#ff0000', intensity = 1) {
+        if (!hit || !hit.face || !hit.object || !hit.object.geometry) return null;
+        const mesh = hit.object;
+        const geometry = mesh.geometry;
+        const pos = geometry.attributes.position;
+        if (!pos) return null;
+
+        const vA = new THREE.Vector3().fromBufferAttribute(pos, hit.face.a);
+        const vB = new THREE.Vector3().fromBufferAttribute(pos, hit.face.b);
+        const vC = new THREE.Vector3().fromBufferAttribute(pos, hit.face.c);
+
+        const faceIndex = hit.faceIndex != null ? hit.faceIndex : null;
+        const cacheKey = faceIndex != null ? `face_${faceIndex}` : `tri_${hit.face.a}_${hit.face.b}_${hit.face.c}`;
+        mesh.userData.patches = mesh.userData.patches || {};
+        if (mesh.userData.patches[cacheKey]) {
+          const mat = mesh.userData.patches[cacheKey].material;
+          historyStack.push({
+            type: 'patch',
+            mesh,
+            cacheKey,
+            created: false,
+            prevColor: mat.color.clone(),
+            prevOpacity: mat.opacity
+          });
+          mat.color.set(color);
+          mat.opacity = clamp01(intensity);
+          mat.needsUpdate = true;
+          selectedPatch = mesh.userData.patches[cacheKey];
+          return selectedPatch;
+        }
+
+        const faceGeo = new THREE.BufferGeometry();
+        faceGeo.setAttribute('position', new THREE.Float32BufferAttribute([
+          vA.x, vA.y, vA.z,
+          vB.x, vB.y, vB.z,
+          vC.x, vC.y, vC.z
+        ], 3));
+        faceGeo.computeVertexNormals();
+
+        const faceMat = new THREE.MeshStandardMaterial({
+          color,
+          side: THREE.DoubleSide,
+          transparent: true,
+          opacity: clamp01(intensity),
+          metalness: 0.1,
+          roughness: 0.45,
+          depthTest: true,
+          polygonOffset: true,
+          polygonOffsetFactor: -1,
+          polygonOffsetUnits: -1
+        });
+
+        const patch = new THREE.Mesh(faceGeo, faceMat);
+        patch.raycast = () => {}; // evita capturar clique no patch
+        mesh.add(patch);
+        mesh.userData.patches[cacheKey] = patch;
+        paintedFaces.add(mesh.uuid + ':' + cacheKey);
+        historyStack.push({
+          type: 'patch',
+          mesh,
+          cacheKey,
+          created: true
+        });
+        return patch;
+      }
+
+      function paintArea(hit, color = '#ff0000', intensity = 1) {
+        if (!hit || !hit.object || !hit.object.geometry) return null;
+        const mesh = hit.object;
+        const geometry = mesh.geometry;
+        const pos = geometry.attributes.position;
+        const index = geometry.index;
+        if (!pos || !index) {
+          return paintFace(hit, color, intensity);
+        }
+
+        // cache centros das faces
+        if (!mesh.userData.faceCenters) {
+          const centers = [];
+          for (let i = 0; i < index.count; i += 3) {
+            const a = index.getX(i);
+            const b = index.getX(i + 1);
+            const c = index.getX(i + 2);
+            const vA = new THREE.Vector3().fromBufferAttribute(pos, a);
+            const vB = new THREE.Vector3().fromBufferAttribute(pos, b);
+            const vC = new THREE.Vector3().fromBufferAttribute(pos, c);
+            centers.push(new THREE.Vector3().addVectors(vA, vB).add(vC).multiplyScalar(1 / 3));
+          }
+          mesh.userData.faceCenters = centers;
+        }
+
+        const hitPointLocal = mesh.worldToLocal(hit.point.clone());
+        let lastPatch = null;
+        mesh.userData.faceCenters.forEach((center, faceIdx) => {
+          if (center.distanceTo(hitPointLocal) <= paintRadius) {
+            // monta um objeto no formato do raycast esperado por paintFace
+            const a = index.getX(faceIdx * 3);
+            const b = index.getX(faceIdx * 3 + 1);
+            const c = index.getX(faceIdx * 3 + 2);
+            const faceHit = {
+              object: mesh,
+              face: { a, b, c },
+              faceIndex: faceIdx
+            };
+            lastPatch = paintFace(faceHit, color, intensity);
+          }
+        });
+        return lastPatch;
+      }
+
+
+      window.addEventListener('DOMContentLoaded', () => {
+        colorInput = document.querySelector('#colorPicker');
+        intensityInput = document.querySelector('#colorIntensity');
+        radiusInput = document.querySelector('#paintRadius');
+        if (colorInput) {
+          colorInput.addEventListener('input', handleColorChange);
+        }
+        if (intensityInput) {
+          intensityInput.addEventListener('input', handleColorChange);
+        }
+        if (radiusInput) {
+          radiusInput.addEventListener('input', (e) => {
+            const v = parseFloat(e.target.value);
+            if (!isNaN(v)) {
+              paintRadius = Math.max(0.01, Math.min(0.8, v));
+            }
+          });
+        }
+        window.addEventListener('keydown', (e) => {
+          if (e.ctrlKey && e.key === 'z') {
+            e.preventDefault();
+            undoLastPaint();
+          }
+        });
+      });
 
       init()
       render()
       function init(){
         //configura camera
-        camera = new THREE.PerspectiveCamera(45, window.innerHeight/ window.innerWidth, 0.1, 1000)
+        camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 1000)
         camera.position.z = 400
 
         //inicia cena
@@ -36,15 +200,15 @@
         console.log(scene)
 
         //inicia o renderer
-        renderer = new THREE.WebGLRenderer()
+        renderer = new THREE.WebGLRenderer({antialias: true})
         renderer.setPixelRatio(window.devicePixelRatio)
-        renderer.setSize(window.innerHeight, window.innerWidth)
-        renderer.outputEnconding = THREE.sRGBEncoding;
-        renderer.toneMapping = THREE.ACESFilmingToneMapping;
+        renderer.setSize(window.innerWidth, window.innerHeight)
+        renderer.outputEncoding = THREE.sRGBEncoding;
+        renderer.toneMapping = THREE.ACESFilmicToneMapping;
         document.body.appendChild(renderer.domElement)
 
-        renderer.shadowMap.enable = true;
-        renderer.shadowMap.type = THREE.PCFShadowMap;
+        renderer.shadowMap.enabled = true;
+        renderer.shadowMap.type = THREE.PCFSoftShadowMap; // sombras mais suaves
         renderer.autoClear = false;
 
         //adiciona controles de cena
@@ -59,11 +223,12 @@
         const light = new THREE.AmbientLight(0x404040);
         // scene.add(light);
 
-        const directionalLight = new THREE.DirectionalLight(0xffffff, 0.5);
+        const directionalLight = new THREE.DirectionalLight(0xffffff, 0.6);
         directionalLight.castShadow = true;
         directionalLight.shadow.bias = -0.0001;
         directionalLight.shadow.mapSize.width = 2048;
         directionalLight.shadow.mapSize.height = 2048;
+        directionalLight.shadow.radius = 2; // suaviza borda do shadow map
         directionalLight.position.set(2, 2 ,2);
         scene.add(directionalLight);
 
@@ -79,17 +244,35 @@
           var box = new THREE.Box3().setFromObject(model);
           var obj_size = box.getSize(new THREE.Vector3(0,0,0));
           console.log(obj_size);
-          camera.position.z = obj_size.length() * 1.5;
+          viewDistance = obj_size.length() * 1.5;
+          camera.position.z = viewDistance;
 
           box.getCenter(controls.target)
+          modelCenter.copy(controls.target);
+          desiredCamPos.copy(camera.position);
+          desiredTarget.copy(controls.target);
 
           model.traverse(function (child){
             child.receiveShadow = true;
             child.castShadow = true;
+            // cria wireframe visível para inspecionar todos os triângulos
+            if (child.isMesh && child.geometry) {
+              const wireGeo = new THREE.WireframeGeometry(child.geometry);
+              const wireMat = new THREE.LineBasicMaterial({
+                color: 0x00ffff,
+                transparent: true,
+                opacity: 0.45,
+                depthTest: true
+              });
+              const wireframe = new THREE.LineSegments(wireGeo, wireMat);
+              wireframe.raycast = () => {}; // não interfere no clique original
+              wireframe.name = 'wireframe-helper';
+              child.add(wireframe);
+            }
           });
 
           const geometry = new THREE.PlaneGeometry(20, 20);
-          const material = new THREE.ShadowMaterial({opacity: 1});
+          const material = new THREE.ShadowMaterial({opacity: 0.05}); // menor opacidade para sombra mais suave
           const plane = new THREE.Mesh(geometry, material);
           plane.receiveShadow = true;
           plane.rotation.x = -Math.PI/2;
@@ -98,6 +281,7 @@
 
           //Declarar variáveis novas
           var raycaster = new THREE.Raycaster();
+          raycaster.params.Line = { threshold: 0.3 }; // melhora clique em linhas
           
           var mouse = {
               x: 0,
@@ -114,8 +298,74 @@
           //dentro do gltf loader guardar objeto na variável model
           // model = glb.scene;
   
-          //no final da função init definir esse event listener, quando clicar 2x no objeto vai mostrar parte selecionada
-          renderer.domElement.addEventListener('dblclick', raycast, false);
+      function pointerToCoords(evt){
+        if (!evt) return null;
+        const rect = renderer.domElement.getBoundingClientRect();
+        if (mobile && evt.changedTouches) {
+          return { x: evt.changedTouches[0].clientX, y: evt.changedTouches[0].clientY, rect };
+        }
+        if (evt.clientX == null || evt.clientY == null) return null;
+        return { x: evt.clientX, y: evt.clientY, rect };
+      }
+
+          function handlePointerToNDC(coord){
+            if (!coord) return;
+            const rect = coord.rect || renderer.domElement.getBoundingClientRect();
+            mouse.x = ((coord.x - rect.left) / (rect.right - rect.left)) * 2 - 1;
+            mouse.y = -((coord.y - rect.top) / (rect.bottom - rect.top)) * 2 + 1;
+          }
+  
+      function handlePaintEvent(evt, color, intensity = 1, paintAreaMode = false){
+        const coord = pointerToCoords(evt);
+        if (!coord) return;
+        if (evt && evt.preventDefault) evt.preventDefault();
+        handlePointerToNDC(coord);
+        raycaster.setFromCamera(mouse, camera);
+        var intersects = raycaster.intersectObjects(model.children, true);
+            if (intersects.length > 0) {
+              const hit = intersects[0];
+              currentMesh = hit.object;
+              selectedPatch = paintAreaMode ? paintArea(hit, color, intensity) : paintFace(hit, color, intensity);
+              console.log(currentMesh);
+            }
+          }
+  
+          function onDoubleClick(e){
+            const baseColor = colorInput ? colorInput.value : '#ff0000';
+            const intensity = clamp01(intensityInput ? parseFloat(intensityInput.value) : 1);
+            handlePaintEvent(e, baseColor, intensity, false);
+          }
+
+          function onPointerMove(e){
+            if (!painting) return;
+            const baseColor = colorInput ? colorInput.value : '#ff0000';
+            const intensity = clamp01(intensityInput ? parseFloat(intensityInput.value) : 1);
+            handlePaintEvent(e, baseColor, intensity, true);
+          }
+
+          function onPointerDown(e){
+            if (!e.shiftKey || e.button !== 0) return;
+            painting = true;
+            paintGroupOpen = true;
+            historyStack.push({type: 'groupStart'});
+            if (controls) controls.enabled = false;
+            const baseColor = colorInput ? colorInput.value : '#ff0000';
+            const intensity = clamp01(intensityInput ? parseFloat(intensityInput.value) : 1);
+            handlePaintEvent(e, baseColor, intensity, true);
+            renderer.domElement.addEventListener('pointermove', onPointerMove, false);
+          }
+
+          function onPointerUp(){
+            if (!painting) return;
+            painting = false;
+            paintGroupOpen = false;
+            if (controls) controls.enabled = true;
+            renderer.domElement.removeEventListener('pointermove', onPointerMove, false);
+          }
+  
+          renderer.domElement.addEventListener('dblclick', onDoubleClick, false);
+          renderer.domElement.addEventListener('pointerdown', onPointerDown, false);
+          window.addEventListener('pointerup', onPointerUp, false);
   
           //função de raycast para detectar o double click
           function raycast(e, type) {
@@ -171,7 +421,11 @@
 
                 //     materialSelected.map = textureCyan6;
                 // })
-                currentMesh = intersects[0].object; //primeira mesh detectada no double click
+                const hit = intersects[0];
+                currentMesh = hit.object; //primeira mesh detectada
+                const baseColor = colorInput ? colorInput.value : '#ff0000';
+                const intensity = clamp01(intensityInput ? parseFloat(intensityInput.value) : 1);
+                selectedPatch = paintFace(hit, baseColor, intensity);
                 console.log(currentMesh);
             }
           }
@@ -211,9 +465,71 @@
         if(controls){
           controls.update();
         }
+        // anima transição de câmera suave
+        if (animatingView) {
+          camera.position.lerp(desiredCamPos, 0.12);
+          controls.target.lerp(desiredTarget, 0.12);
+          if (camera.position.distanceTo(desiredCamPos) < 0.01 && controls.target.distanceTo(desiredTarget) < 0.01) {
+            camera.position.copy(desiredCamPos);
+            controls.target.copy(desiredTarget);
+            animatingView = false;
+          }
+        }
+        controls.update();
         //RENDERIZA A CENA
         renderer.render(scene, camera)
       }
+
+      function undoLastPaint(){
+        if (!historyStack.length) return;
+        while (historyStack.length) {
+          const action = historyStack.pop();
+          if (action.type === 'groupStart') {
+            break;
+          }
+          if (!action.mesh || !action.mesh.userData || !action.mesh.userData.patches) continue;
+          const patch = action.mesh.userData.patches[action.cacheKey];
+          if (!patch) continue;
+          if (action.created) {
+            action.mesh.remove(patch);
+            delete action.mesh.userData.patches[action.cacheKey];
+          } else {
+            const mat = patch.material;
+            if (mat && action.prevColor) {
+              mat.color.copy(action.prevColor);
+            }
+            if (mat) mat.opacity = action.prevOpacity;
+            if (mat) mat.needsUpdate = true;
+          }
+        }
+        selectedPatch = null;
+      }
+
+      // Controles de câmera para visões rápidas
+      function setView(type){
+        if (!camera || !controls) return;
+        const d = viewDistance || 5;
+        const center = (modelCenter && modelCenter.isVector3) ? modelCenter.clone() : new THREE.Vector3();
+        const views = {
+          front: new THREE.Vector3(0, 0, d),
+          back: new THREE.Vector3(0, 0, -d),
+          left: new THREE.Vector3(-d, 0, 0),
+          right: new THREE.Vector3(d, 0, 0),
+          top: new THREE.Vector3(0, d, d * 0.01), // leve offset para evitar singularidade
+          iso: new THREE.Vector3(d, d * 0.7, d)
+        };
+        const pos = views[type] || views.front;
+        if (type === 'top') {
+          camera.up.set(0, 0, 1); // evita flip ao olhar de cima
+        } else {
+          camera.up.copy(defaultUp);
+        }
+        desiredCamPos.copy(pos.add(center));
+        desiredTarget.copy(center);
+        animatingView = true;
+      }
+      // expõe para os botões no HTML
+      window.setView = setView;
     </script>
     <div id="sidebar">
       <div class="row">
@@ -230,7 +546,15 @@
       </div>
       <div class="row">
         <label >Cor</label>
-        <input type="color" >
+        <input id="colorPicker" type="color" value="#ff0000">
+      </div>
+      <div class="row">
+        <label>Intensidade</label>
+        <input id="colorIntensity" type="range" min="0" max="1" step="0.05" value="1">
+      </div>
+      <div class="row">
+        <label>Raio</label>
+        <input id="paintRadius" type="range" min="0.05" max="0.8" step="0.05" value="0.2">
       </div>
       <div class="row">
         <label >Mapa</label>
@@ -249,6 +573,14 @@
         </div>
       </div>
       <button id="expand" onclick="expand(this)">></button>
+    </div>
+    <div id="cam-controls">
+      <button class="cam-btn cam-front" onclick="setView('front')">F</button>
+      <button class="cam-btn cam-back" onclick="setView('back')">B</button>
+      <button class="cam-btn cam-left" onclick="setView('left')">L</button>
+      <button class="cam-btn cam-right" onclick="setView('right')">R</button>
+      <button class="cam-btn cam-top" onclick="setView('top')">T</button>
+      <button class="cam-btn cam-iso" onclick="setView('iso')">I</button>
     </div>
     <script>
       var opened = true

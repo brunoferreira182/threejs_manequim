@@ -3,7 +3,7 @@ body{
   position: fixed;
 }
 #sidebar{
-  background-color: white;
+  background-color: #dfdfdf;
   width: 300px;
   height: 100%;
   position: absolute;
@@ -60,3 +60,34 @@ body{
   font-size:  15px;
   font-weight: bolder;
 }
+#cam-controls{
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 10;
+}
+.cam-btn{
+  position: absolute;
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  border: none;
+  background: #dfdfdf;
+  box-shadow: 0 3px 10px rgba(0,0,0,0.25);
+  cursor: pointer;
+  pointer-events: auto;
+  font-weight: bold;
+  --tx: 0;
+  --ty: 0;
+  transform: translate(var(--tx), var(--ty));
+  transition: transform 0.2s ease, box-shadow 0.2s ease;
+}
+.cam-btn:hover{
+  transform: translate(var(--tx), var(--ty)) scale(1.05);
+}
+.cam-front{ top: 50%; left: 50%; --tx: -50%; --ty: -160%; }
+.cam-back{ top: 50%; left: 50%; --tx: -50%; --ty: 60%; }
+.cam-left{ top: 50%; left: 50%; --tx: -160%; --ty: -50%; }
+.cam-right{ top: 50%; left: 50%; --tx: 60%; --ty: -50%; }
+.cam-top{ top: 20%; left: 50%; --tx: -50%; --ty: 0; }
+.cam-iso{ top: 30%; left: 20%; --tx: 0; --ty: 0; }
