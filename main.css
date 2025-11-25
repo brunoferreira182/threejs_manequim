@@ -49,6 +49,11 @@ body{
   cursor: pointer;
   box-shadow: 0 3px 6px rgba(0, 0, 0, 0.15);
   border-radius:  20px;
+  border: none;
+  background-color: #f1f1f1;
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
 }
 #expand{
   position: absolute;
@@ -84,6 +89,10 @@ body{
   --ty: 0;
   transform: translate(var(--tx), var(--ty));
   transition: transform 0.2s ease, box-shadow 0.2s ease;
+}
+.model-btn{
+  background-size: cover;
+  background-position: center;
 }
 .cam-btn:hover{
   transform: translate(var(--tx), var(--ty)) scale(1.05);

@@ -41,6 +41,7 @@
       var historyStack = [];
       var paintGroupOpen = false;
       var defaultUp = new THREE.Vector3(0, 1, 0);
+      var initialModel = (new URLSearchParams(window.location.search).get('model')) || 'vans.glb';
       var tmpA = new THREE.Vector3();
       var tmpB = new THREE.Vector3();
       var tmpC = new THREE.Vector3();
@@ -315,6 +316,22 @@
             }
           });
         }
+        document.querySelectorAll('.model-btn').forEach((btn) => {
+          const file = btn.dataset.model;
+          if (file) {
+            btn.addEventListener('click', (ev) => {
+              ev.preventDefault();
+              ev.stopPropagation();
+              setNewModel(file);
+            });
+          }
+          const thumb = btn.dataset.thumb;
+          if (thumb) {
+            btn.style.backgroundImage = `url(${thumb})`;
+            btn.style.backgroundSize = 'cover';
+            btn.style.backgroundPosition = 'center';
+          }
+        });
         document.querySelectorAll('.cam-btn').forEach((btn) => {
           btn.addEventListener('click', (ev) => {
             ev.preventDefault();
@@ -381,7 +398,7 @@
         
         //adicionando objeto na cena
         const loader = new GLTFLoader().setPath('./models/');
-        loader.load('vans.glb', function (glb) {
+        loader.load(initialModel, function (glb) {
           model = glb.scene
           // glb.scene.scale.set(0.01, 0.01, 0.01)
           scene.add(model);
@@ -684,6 +701,13 @@
       }
       // expõe para os botões no HTML
       window.setView = setView;
+      function setNewModel(file){
+        if (!file) return;
+        const params = new URLSearchParams(window.location.search);
+        params.set('model', file);
+        window.location.search = params.toString();
+      }
+      window.setNewModel = setNewModel;
     </script>
     <div id="sidebar">
       <div class="row">
@@ -718,12 +742,12 @@
         <label >Visível</label>
         <input type="checkbox" >
       </div>
-        <div class="grid-objects">
-          <div class="object"></div>
-          <div class="object"></div>
-          <div class="object"></div>
-          <div class="object"></div>
-        </div>
+      <div class="grid-objects">
+        <button class="object model-btn" data-model="nike_air_mag.glb" data-thumb="./models/nike_air_mag.png" aria-label="Nike Air Mag"></button>
+        <div class="object"></div>
+        <div class="object"></div>
+        <div class="object"></div>
+      </div>
       <button id="expand" onclick="expand(this)">></button>
     </div>
     <div id="cam-controls">
